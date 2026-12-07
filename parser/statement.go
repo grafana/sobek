@@ -699,6 +699,9 @@ func (self *_parser) parseForOrForInStatement() ast.Statement {
 	forAwait := self.token == token.AWAIT && self.scope.inAsync
 	if forAwait {
 		self.next()
+		// for await suspends module evaluation just like await, so a
+		// top-level loop makes this a module with top-level await.
+		self.markTopLevelAwait()
 	}
 	self.expect(token.LEFT_PARENTHESIS)
 

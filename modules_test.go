@@ -567,3 +567,25 @@ func TestModuleAsyncInterrupt(t *testing.T) {
 		t.Fatal("code was supposed to be interrupted but that din't work")
 	}
 }
+
+func TestModuleTopLevelForAwait(t *testing.T) {
+	t.Parallel()
+	fn := runModules(t, map[string]string{
+		`a.js`: `
+			let total = 0;
+			for await (const v of [1, 2, 3]) {
+				total += v;
+			}
+			globalThis.s = total;
+		`,
+	})
+
+	rt := New()
+	promise := fn(rt)
+	if promise.state != PromiseStateFulfilled {
+		t.Fatalf("module promise state = %v, want fulfilled", promise.state)
+	}
+	if got := rt.Get("s"); got == nil || got.ToInteger() != 6 {
+		t.Fatalf("s = %v, want 6", got)
+	}
+}
