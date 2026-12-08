@@ -2,6 +2,7 @@ package sobek
 
 import (
 	"bytes"
+	"fmt"
 	"testing"
 )
 
@@ -504,6 +505,124 @@ func TestTypedArrayFilterEvilSpecies(t *testing.T) {
 	testScriptWithTestLib(SCRIPT, _undefined, t)
 }
 
+func TestTypedArrayFilterDetachedValues(t *testing.T) {
+	for _, name := range []string{"Int8Array", "Uint8Array", "Uint8ClampedArray", "Int16Array", "Uint16Array", "Int32Array", "Uint32Array", "Float16Array", "Float32Array", "Float64Array", "BigInt64Array", "BigUint64Array"} {
+		t.Run(name, func(t *testing.T) {
+			for _, mode := range []string{"all", "defined only", "undefined only", "none"} {
+				t.Run(mode, func(t *testing.T) {
+					script := fmt.Sprintf(`
+      const C = %s;
+      const big = C === BigInt64Array || C === BigUint64Array;
+      const a = new C(big ? [5n, 7n, 9n] : [5, 7, 9]);
+      let calls = 0;
+      let result, error;
+      try {
+       result = a.filter((v, i, o) => {
+        assert.sameValue(o, a);
+        assert.sameValue(i, calls++);
+        assert.sameValue(v, i === 0 ? (big ? 5n : 5) : undefined);
+        if (i === 0) a.buffer.transfer();
+        const mode = %q;
+        return mode === 'all' || (mode === 'defined only' && i === 0) || (mode === 'undefined only' && i > 0);
+       });
+      } catch (e) { error = e; }
+      assert.sameValue(calls, 3, 'callbacks finish before conversion');
+      const missing = %q === 'all' || %q === 'undefined only';
+      if (big && missing) {
+       assert(error instanceof TypeError, 'undefined must not become 0n');
+      } else {
+       if (error) throw error;
+       const defined = %q === 'all' || %q === 'defined only';
+       assert.sameValue(result.length, (defined ? 1 : 0) + (missing ? 2 : 0));
+       if (defined) assert.sameValue(result[0], big ? 5n : 5, 'capture before callback detaches');
+       if (missing) {
+        const expected = C === Float16Array || C === Float32Array || C === Float64Array ? NaN : 0;
+        assert.sameValue(result[result.length - 1], expected, 'convert undefined');
+       }
+      }
+     `, name, mode, mode, mode, mode, mode)
+					testScriptWithTestLib(script, _undefined, t)
+				})
+			}
+		})
+	}
+}
+
+func TestTypedArrayFilterDetachedSpecies(t *testing.T) {
+	const SCRIPT = `
+ const a = new Float64Array([3, 4, 5]);
+ const log = [];
+ a.constructor = {[Symbol.species]: function(n) {
+  log.push('species:' + n);
+  return new Float32Array(n);
+ }};
+ const result = a.filter((v, i) => { log.push('callback:' + i); if (i === 0) a.buffer.transfer(); return true; });
+ assert.sameValue(String(result), '3,NaN,NaN');
+ assert.sameValue(log.join(','), 'callback:0,callback:1,callback:2,species:3');
+ `
+	testScriptWithTestLib(SCRIPT, _undefined, t)
+}
+
+func TestTypedArrayFilterDetachedBigIntConversionOrder(t *testing.T) {
+	const SCRIPT = `
+ const a = new BigInt64Array([3n, 4n, 5n]);
+ const log = [];
+ let result;
+ a.constructor = {[Symbol.species]: function(n) {
+  log.push('species:' + n);
+  result = new BigInt64Array(n);
+  return result;
+ }};
+ assert.throws(TypeError, () => a.filter((v, i) => { log.push('callback:' + i); if (i === 0) a.buffer.transfer(); return true; }));
+ assert.sameValue(log.join(','), 'callback:0,callback:1,callback:2,species:3');
+ assert.sameValue(result[0], 3n, 'write the captured first value before failing on undefined');
+ `
+	testScriptWithTestLib(SCRIPT, _undefined, t)
+}
+
+func TestTypedArrayFilterDetachedOffsetSpecies(t *testing.T) {
+	const SCRIPT = `
+ const a = new Float64Array(new Float64Array([99, 2, 4, 6, 99]).buffer, 8, 3);
+ a.constructor = {[Symbol.species]: function(n) { return new Float64Array(new ArrayBuffer((n + 2) * 8), 8, n); }};
+ const b = a.filter((v, i) => { if (i === 0) a.buffer.transfer(); return i !== 1; });
+ assert.sameValue(b.byteOffset, 8);
+ assert.sameValue(String(b), '2,NaN');
+ `
+	testScriptWithTestLib(SCRIPT, _undefined, t)
+}
+
+func TestTypedArrayFilterDetachedIntegerSpecies(t *testing.T) {
+	const SCRIPT = `
+ const a = new Float64Array([3, 4]);
+ a.constructor = {[Symbol.species]: Int32Array};
+ const b = a.filter((v, i) => { if (i === 0) a.buffer.transfer(); return true; });
+ assert.sameValue(String(b), '3,0');
+ `
+	testScriptWithTestLib(SCRIPT, _undefined, t)
+}
+
+func TestTypedArrayFilterDetachedSpeciesError(t *testing.T) {
+	const SCRIPT = `
+ const a = new BigInt64Array([3n, 4n]);
+ const log = [];
+ Object.defineProperty(a, 'constructor', {get() { log.push('species'); throw 'constructor failure'; }});
+ let caught;
+ try { a.filter((v, i) => { log.push(i); if (i === 0) a.buffer.transfer(); return true; }); } catch (e) { caught = e; }
+ assert.sameValue(caught, 'constructor failure');
+ assert.sameValue(log.join(','), '0,1,species');
+ `
+	testScriptWithTestLib(SCRIPT, _undefined, t)
+}
+
+func TestTypedArrayFilterCaptureBeforeCallback(t *testing.T) {
+	const SCRIPT = `
+ const a = new Float64Array([3, 4, 5]);
+ const b = a.filter((v, i) => { a[i] = 99; if (i === 2) a.buffer.transfer(); return true; });
+ assert.sameValue(String(b), '3,4,5');
+ `
+	testScriptWithTestLib(SCRIPT, _undefined, t)
+}
+
 func TestToSortedSubarray(t *testing.T) {
 	const SCRIPT = `
 	var base = new Uint8Array([9,8,7,6,5,4,3,2,1,0]);
@@ -597,6 +716,88 @@ func TestTypedArraySearchNegativeZero(t *testing.T) {
 	assert.sameValue(i.indexOf(-0), 0, "Int8Array indexOf -0");
 	assert.sameValue(i.lastIndexOf(-0), 0, "Int8Array lastIndexOf -0");
 	assert.sameValue(new BigInt64Array([0n]).includes(0n), true, "BigInt64Array includes 0n");
+	`
+	testScriptWithTestLib(SCRIPT, _undefined, t)
+}
+
+func testTypedArrayDetachScript(t *testing.T, name, script string) {
+	t.Helper()
+	t.Run(name, func(t *testing.T) {
+		defer func() {
+			if r := recover(); r != nil {
+				t.Fatalf("typed array operation accessed a detached buffer: %v", r)
+			}
+		}()
+		testScript(script, _undefined, t)
+	})
+}
+
+func TestTypedArrayDetach(t *testing.T) {
+	testTypedArrayDetachScript(t, "map", `
+		let cur = new ArrayBuffer(64);
+		const d = new Uint8Array(cur, 0, 4), z = new Uint8Array(4);
+		z.constructor = {[Symbol.species]: function(){ return d }};
+		void z.map((_, i) => { if (i === 0) cur.transfer(); return 0x41 + i });
+	`)
+
+	testTypedArrayDetachScript(t, "from array-like getter", `
+		let victim;
+		function C(n){ victim = new Uint8Array(n); return victim; }
+		const src = {length: 1, get 0(){ victim.buffer.transfer(); return 1; }};
+		void Uint8Array.from.call(C, src);
+	`)
+
+	testTypedArrayDetachScript(t, "from array-like map", `
+		let victim;
+		function C(n){ victim = new Uint8Array(n); return victim; }
+		void Uint8Array.from.call(C, {length: 1, 0: 0}, () => {
+			victim.buffer.transfer();
+			return 1;
+		});
+	`)
+
+	testTypedArrayDetachScript(t, "from iterable value conversion", `
+		let victim, transferred;
+		function C(n){ victim = new Uint8Array(n); return victim; }
+		const value = {valueOf(){ transferred = victim.buffer.transfer(); return 0x41; }};
+		void Uint8Array.from.call(C, [value]);
+		if (new Uint8Array(transferred)[0] !== 0) {
+			throw new Error("detached view wrote into the transferred buffer");
+		}
+	`)
+
+	testTypedArrayDetachScript(t, "of value conversion", `
+		let victim, transferred;
+		function C(n){ victim = new Uint8Array(n); return victim; }
+		const value = {valueOf(){ transferred = victim.buffer.transfer(); return 0x41; }};
+		void Uint8Array.of.call(C, value);
+		if (new Uint8Array(transferred)[0] !== 0) {
+			throw new Error("detached view wrote into the transferred buffer");
+		}
+	`)
+}
+
+func TestTypedArrayMixBigInt(t *testing.T) {
+	const SCRIPT = `
+	// The element type must be determined from the actual typed array, not
+	// from the configurable constructor "name" property.
+	Object.defineProperty(Uint16Array, "name", {configurable: true, get(){
+		throw new Error("name getter called");
+	}});
+	Object.defineProperty(BigUint64Array, "name", {configurable: true, get(){
+		throw new Error("name getter called");
+	}});
+
+	assert.throws(TypeError, function() { new Uint8Array(new BigInt64Array(1)); }, "BigInt source, Number target");
+	assert.throws(TypeError, function() { new BigInt64Array(new Uint8Array(1)); }, "Number source, BigInt target");
+	assert.throws(TypeError, function() { new Uint8Array(1).set(new BigInt64Array(1)); }, "BigInt source, Number target (set)");
+	assert.throws(TypeError, function() { new BigInt64Array(1).set(new Uint8Array(1)); }, "Number source, BigInt target (set)");
+
+	assert.sameValue(new Uint8Array(new Uint16Array([1, 2]))[0], 1, "Number source, Number target");
+	assert.sameValue(new BigInt64Array(new BigUint64Array([1n]))[0], 1n, "BigInt source, BigInt target");
+
+	class MyBig extends BigInt64Array {}
+	assert.sameValue(new MyBig(new BigUint64Array([1n]))[0], 1n, "BigInt source, BigInt subclass target");
 	`
 	testScriptWithTestLib(SCRIPT, _undefined, t)
 }
