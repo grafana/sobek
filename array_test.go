@@ -131,3 +131,43 @@ func BenchmarkArraySetEmpty(b *testing.B) {
 		a.self.setOwnIdx(0, valueTrue, true)
 	}
 }
+
+func TestArrayProtoUnscopables(t *testing.T) {
+	const SCRIPT = `
+	var u = Array.prototype[Symbol.unscopables];
+	assert.sameValue(Object.getPrototypeOf(u), null, "prototype");
+	assert(compareArray(Object.getOwnPropertyNames(u), [
+		"at", "copyWithin", "entries", "fill", "find", "findIndex", "findLast", "findLastIndex",
+		"flat", "flatMap", "includes", "keys", "toReversed", "toSorted", "toSpliced", "values"
+	]), "own property names");
+
+	var at = "outer";
+	with ([]) {
+		assert.sameValue(at, "outer", "at is unscopable");
+	}
+	`
+	testScriptWithTestLib(SCRIPT, _undefined, t)
+}
+
+func TestArrayProtoAtLengthBeforeIndex(t *testing.T) {
+	const SCRIPT = `
+	var order = [];
+	var obj = {
+		get length() {
+			order.push("length");
+			return 2;
+		},
+		0: "a",
+		1: "b"
+	};
+	var index = {
+		valueOf: function() {
+			order.push("index");
+			return -1;
+		}
+	};
+	assert.sameValue(Array.prototype.at.call(obj, index), "b", "result");
+	assert(compareArray(order, ["length", "index"]), "order: " + order);
+	`
+	testScriptWithTestLib(SCRIPT, _undefined, t)
+}
