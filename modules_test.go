@@ -589,3 +589,104 @@ func TestModuleTopLevelForAwait(t *testing.T) {
 		t.Fatalf("s = %v, want 6", got)
 	}
 }
+
+func TestModuleNamespaceComparison(t *testing.T) {
+	t.Parallel()
+
+	t.Run("primitive loose comparison throws clean TypeError", func(t *testing.T) {
+		t.Parallel()
+		for name, expr := range map[string]string{
+			"loose inequality with string": `ns != "some value"`,
+			"loose equality with number":   `ns == 42`,
+			"String conversion":            `String(ns)`,
+		} {
+			expr := expr
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				fn := runModules(t, map[string]string{
+					`a.js`: fmt.Sprintf(`
+						import * as ns from "dep.js";
+						globalThis.s = (%s);
+					`, expr),
+					`dep.js`: `export let s = 42;`,
+				})
+				rt := New()
+				promise := fn(rt)
+				if promise.state != PromiseStateRejected {
+					t.Fatalf("expected promise to be rejected, got %v", promise.state)
+				}
+				exc, ok := promise.Result().Export().(*Exception)
+				if !ok {
+					t.Fatalf("expected *Exception, got %T", promise.Result().Export())
+				}
+				const wantPrefix = "TypeError: Cannot convert object to primitive value\n"
+				if got := exc.String(); len(got) < len(wantPrefix) || got[:len(wantPrefix)] != wantPrefix {
+					t.Fatalf("got exception %q, want prefix %q", got, wantPrefix)
+				}
+			})
+		}
+	})
+
+	t.Run("non-primitive and strict comparisons succeed", func(t *testing.T) {
+		t.Parallel()
+		fn := runModules(t, map[string]string{
+			`a.js`: `
+				import * as ns1 from "dep1.js";
+				import * as ns1Dup from "dep1.js";
+				import * as ns2 from "dep2.js";
+
+				if (!(ns1 == ns1Dup) || (ns1 != ns1Dup) || !(ns1 === ns1Dup) || (ns1 !== ns1Dup)) {
+					throw new Error("same module namespace identity check failed");
+				}
+				if ((ns1 == ns2) || !(ns1 != ns2) || (ns1 === ns2) || !(ns1 !== ns2)) {
+					throw new Error("distinct module namespace comparison failed");
+				}
+				if ((ns1 == {}) || !(ns1 != {}) || (ns1 == null) || !(ns1 != null) || (ns1 == undefined) || !(ns1 != undefined)) {
+					throw new Error("object or nullish comparison failed");
+				}
+				if ((ns1 === "some value") || !(ns1 !== "some value")) {
+					throw new Error("strict primitive comparison failed");
+				}
+				globalThis.s = 5;
+			`,
+			`dep1.js`: `export let s = 42;`,
+			`dep2.js`: `export let s = 42;`,
+		})
+		rt := New()
+		promise := fn(rt)
+		if promise.state != PromiseStateFulfilled {
+			t.Fatalf("expected fulfilled promise, got %v (%v)", promise.state, promise.Result().Export())
+		}
+		if got := rt.Get("s"); got == nil || got.ToInteger() != 5 {
+			t.Fatalf("s = %v, want 5", got)
+		}
+	})
+
+	t.Run("exported toString and valueOf allow primitive coercion", func(t *testing.T) {
+		t.Parallel()
+		fn := runModules(t, map[string]string{
+			`a.js`: `
+				import * as nsStr from "str.js";
+				import * as nsNum from "num.js";
+
+				if (nsStr != "from-toString" || !(nsStr == "from-toString")) {
+					throw new Error("exported toString was not used");
+				}
+				if (nsNum != 99 || !(nsNum == 99)) {
+					throw new Error("exported valueOf was not used");
+				}
+				globalThis.s = 5;
+			`,
+			`str.js`: `export function toString() { return "from-toString"; }`,
+			`num.js`: `export function valueOf() { return 99; }`,
+		})
+		rt := New()
+		promise := fn(rt)
+		if promise.state != PromiseStateFulfilled {
+			t.Fatalf("expected fulfilled promise, got %v (%v)", promise.state, promise.Result().Export())
+		}
+		if got := rt.Get("s"); got == nil || got.ToInteger() != 5 {
+			t.Fatalf("s = %v, want 5", got)
+		}
+	})
+}
